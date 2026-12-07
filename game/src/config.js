@@ -1,67 +1,74 @@
-// Every tuning number, colour and hotspot in one place. The scene is a fixed
-// 1280x720 logical stage; the renderer scales it to the window, so no rule
-// below depends on the screen size.
+// The Clockmaker's Fox — every tuning number, colour and hotspot in one place.
+// The playfield is a fixed 1280x720 logical area; the renderer scales it to the
+// window, so no rule below depends on the screen size. All art is drawn by code.
+
 export const FIELD = { width: 1280, height: 720, floorY: 596 };
 
-/** The simulation's fixed step, in seconds: 60 updates a second. */
+/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
 export const STEP = 1 / 60;
 
-export const WALK_SPEED = 650; // px per second: quick, never leaves you waiting
-export const DIALOGUE_TYPE_MS = 14; // ms per letter of the typewriter
+/** Seconds on the clock when play starts: two minutes to midnight. */
+export const MIDNIGHT_SECONDS = 120;
+
+/** How fast Mira walks, in pixels per second. */
+export const WALK_SPEED = 300;
+
+/** How close Mira must stand to a hotspot before she uses it. */
+export const REACH = 26;
+
+export const MIRA = { height: 108, width: 46 };
 
 export const PALETTE = {
-  wall: '#3a2c22',
-  wallDark: '#2c211a',
-  floor: '#4a3423',
-  floorLine: '#3a2818',
-  beam: '#241812',
-  windowSky: '#1c2a4a',
-  moon: '#f4ead0',
-  clockWood: '#5a3a22',
-  clockFace: '#f2e6c8',
-  clockHand: '#241812',
+  backdrop: '#0d0a14',
+  wall: '#3a2a1c',
+  wallDark: '#2e2115',
+  floor: '#4a3421',
+  floorDark: '#3c2a19',
+  wood: '#6b4a2a',
+  woodLight: '#8a6238',
   brass: '#d9a441',
-  brassDark: '#9a6f22',
-  copper: '#c47b4a',
-  foxGlow: '#ffb347',
-  miraDress: '#7a4a6e',
-  miraApron: '#e8dcc8',
-  miraHair: '#2e1d16',
-  cat: '#8a7a68',
-  rug: '#6e2f2f',
-  rugEdge: '#8a4a3a',
-  dialogueBg: '#1e150f',
-  dialogueEdge: '#d9a441',
-  text: '#f2e8d5',
-  textDim: '#c9b896',
-  hotspotGlow: 'rgba(255, 179, 71, 0.55)',
-  inventoryBg: '#241a12',
-  inventoryEdge: '#6e5232',
-  selected: '#ffd27a',
-  title: '#ffd27a',
-  winGlow: '#ffdf8a',
+  brassDark: '#a67c2e',
+  cream: '#f4e8c8',
+  ink: '#241a10',
+  text: '#f7efdc',
+  muted: '#c9b48a',
+  night: '#1b2340',
+  moon: '#f2e9c9',
+  lampGlow: '#ffb347',
+  fox: '#e07b39',
+  foxDark: '#b85c22',
+  cat: '#8d99ae',
+  dress: '#7a4a6e',
+  apron: '#efe6cf',
+  panel: '#241a12',
+  panelEdge: '#6b4a2a',
+  good: '#9fd68a',
+  warn: '#e5534b',
 };
 
-// Hotspot zones on the stage (x, y, w, h), in draw order (later = on top).
-// id, label shown on hover, and the floor x Mira walks to when she uses it.
+export const FONT = 'Georgia, "Times New Roman", serif';
+export const UI_FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+
+/**
+ * The eight things in the workshop Mira can click. `stand` is the floor x she
+ * walks to before using it; `rect` is what the mouse, the hover label and the
+ * Tab key all read from, so the three always agree.
+ */
 export const HOTSPOTS = [
-  { id: 'window', label: 'Window — the moon over the rooftops', x: 88, y: 92, w: 196, h: 210, walkX: 190 },
-  { id: 'musicbox', label: 'Music box', x: 1062, y: 118, w: 132, h: 92, walkX: 1120 },
-  { id: 'lantern', label: 'Lantern (unlit)', x: 566, y: 66, w: 78, h: 118, walkX: 605 },
-  { id: 'clock', label: 'The Great Clock — stopped at 11:58', x: 798, y: 96, w: 196, h: 348, walkX: 890 },
-  { id: 'key', label: 'Brass key', x: 1006, y: 296, w: 64, h: 104, walkX: 1038 },
-  { id: 'fox', label: 'Pip, the clockwork fox', x: 626, y: 428, w: 150, h: 168, walkX: 700 },
-  { id: 'oilcan', label: 'Oil can', x: 128, y: 452, w: 96, h: 88, walkX: 176 },
-  { id: 'cat', label: 'Momo the cat, asleep', x: 408, y: 552, w: 150, h: 88, walkX: 480 },
+  { id: 'window', label: 'Window', rect: { x: 56, y: 52, w: 208, h: 196 }, stand: 160 },
+  { id: 'lantern', label: 'Lantern', rect: { x: 296, y: 48, w: 96, h: 128 }, stand: 344 },
+  { id: 'clock', label: 'Great Clock', rect: { x: 492, y: 96, w: 296, h: 372 }, stand: 640 },
+  { id: 'musicbox', label: 'Music box', rect: { x: 992, y: 104, w: 132, h: 92 }, stand: 1058 },
+  { id: 'oilcan', label: 'Oil can', rect: { x: 128, y: 452, w: 96, h: 72 }, stand: 176 },
+  { id: 'key', label: 'Brass key', rect: { x: 296, y: 456, w: 96, h: 66 }, stand: 344 },
+  { id: 'fox', label: 'Pip the fox', rect: { x: 946, y: 470, w: 150, h: 132 }, stand: 1000 },
+  { id: 'cat', label: 'Momo the cat', rect: { x: 448, y: 576, w: 118, h: 62 }, stand: 507 },
 ];
 
-export const INVENTORY = {
-  strip: { x: 880, y: 648, w: 380, h: 56 },
-  slot: 56,
+export const ITEMS = {
+  oil: { id: 'oil', name: 'Oil can', blurb: 'clock oil' },
+  key: { id: 'key', name: 'Brass key', blurb: 'warm brass' },
 };
 
-// Where Mira starts, and where the title screen puts her.
-export const MIRA_START = { x: 330, y: FIELD.floorY };
-
-export const FONT = '"Georgia", "Times New Roman", serif';
-export const UI_FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+/** Where the best (fastest) finish is kept between visits (this browser only). */
+export const BEST_KEY = 'clockmakers-fox.best-seconds-left';

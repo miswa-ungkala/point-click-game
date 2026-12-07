@@ -1,243 +1,310 @@
-// The world: everything that can change in the attic, and what happens when
-// Mira walks to a hotspot and uses it. No DOM here — Node can import this
-// file and play a whole game through it, which is how the tests drive it.
-import { FIELD, HOTSPOTS, MIRA_START, WALK_SPEED } from './config.js';
-import { LINES } from './story.js';
+// The Clockmaker's Fox — the rules and the state, with no drawing and no browser
+// in it: Mira walking, the eight hotspots, the two-object inventory, the order
+// puzzle (oil before key), the two-minute clock, and the lines Pip and Momo say.
+// step() advances one fixed step and returns what happened as bit flags, so the
+// caller can play sounds without the world knowing about screens or speakers.
+// Nothing here allocates after createWorkshop returns.
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_END = 'end';
+import { FIELD, HOTSPOTS, MIDNIGHT_SECONDS, REACH, WALK_SPEED } from './config.js';
+import { LINES, foxLineFor, objectiveFor } from './story.js';
 
-export const ITEM_OIL = 'oil';
-export const ITEM_KEY = 'key';
+export const EVENT_WALK = 1;
+export const EVENT_SAY = 2;
+export const EVENT_TAKE = 4;
+export const EVENT_OIL = 8;
+export const EVENT_WIND = 16;
+export const EVENT_WIN = 32;
+export const EVENT_LATE = 64;
+export const EVENT_PET = 128;
+export const EVENT_TUNE = 256;
 
-export const ITEM_LABELS = {
-  [ITEM_OIL]: 'Oil can',
-  [ITEM_KEY]: 'Brass key',
-};
+/** How long a dialogue line stays up before it fades on its own. */
+const LINE_SECONDS = 6;
 
-export function freshState() {
-  return {
-    screen: SCREEN_TITLE,
-    seed: 1,
-    mira: { x: MIRA_START.x, y: MIRA_START.y, facing: 1, walking: false, bob: 0 },
-    // Where Mira is walking to, and what she will do when she arrives.
-    walkTarget: null, // { x, then: { kind, hotspot } }
-    inventory: [], // item ids, in pickup order
-    selected: null, // selected inventory item id, or null
-    flags: {
-      talkedFox: 0,
-      catPetted: 0,
-      musicPlayed: false,
-      clockOiled: false,
-      clockWound: false,
-      won: false,
-    },
-    dialogue: null, // { speaker, text } shown in the dialogue box
-    steps: 0, // hotspot uses, for the ending panel
-    timeMs: 0, // play time, from the fixed-step clock only
-    winAtMs: null,
-  };
+export function hotspotAt(x, y) {
+  for (let index = 0; index < HOTSPOTS.length; index += 1) {
+    const spot = HOTSPOTS[index];
+    if (x >= spot.rect.x && x <= spot.rect.x + spot.rect.w && y >= spot.rect.y && y <= spot.rect.y + spot.rect.h) return spot;
+  }
+  return null;
 }
 
-export class World {
-  constructor() {
-    this.state = freshState();
+export function createWorkshop(random) {
+  const dust = [];
+  for (let index = 0; index < 26; index += 1) {
+    dust.push({ x: random() * FIELD.width, y: random() * 420 + 40, r: 1 + random() * 2, drift: 4 + random() * 8 });
+  }
+  const mira = { x: FIELD.width / 2, target: FIELD.width / 2, walking: false, facing: -1, bob: 0 };
+  const flags = {
+    metFox: false,
+    oilTaken: false,
+    keyTaken: false,
+    oiled: false,
+    wound: false,
+    petted: 0,
+    windowSeen: false,
+    musicHeard: false,
+    lampSeen: false,
+  };
+  const state = {
+    mira,
+    flags,
+    inventory: [],
+    selected: null,
+    dialogue: null,
+    dialogueAge: 0,
+    timeLeft: MIDNIGHT_SECONDS,
+    won: false,
+    late: false,
+    steps: 0,
+    elapsed: 0,
+    dust,
+    pending: null,
+  };
+
+  function reset() {
+    mira.x = FIELD.width / 2;
+    mira.target = mira.x;
+    mira.walking = false;
+    mira.facing = -1;
+    mira.bob = 0;
+    for (const key of Object.keys(flags)) flags[key] = key === 'petted' ? 0 : false;
+    state.inventory.length = 0;
+    state.selected = null;
+    state.dialogue = null;
+    state.dialogueAge = 0;
+    state.timeLeft = MIDNIGHT_SECONDS;
+    state.won = false;
+    state.late = false;
+    state.steps = 0;
+    state.elapsed = 0;
+    state.pending = null;
+    state.clockPose = undefined;
   }
 
-  reset(seed = 1) {
-    this.state = freshState();
-    this.state.seed = seed;
+  function say(line) {
+    state.dialogue = line;
+    state.dialogueAge = 0;
+    return EVENT_SAY;
   }
 
-  start() {
-    this.state.screen = SCREEN_PLAY;
-    this.state.dialogue = LINES.intro;
+  function has(item) {
+    return state.inventory.indexOf(item) !== -1;
   }
 
-  /** The hotspot whose zone holds (x, y), or null. Later zones win overlaps. */
-  hotspotAt(x, y) {
-    for (let i = HOTSPOTS.length - 1; i >= 0; i -= 1) {
-      const h = HOTSPOTS[i];
-      if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) return h;
+  function take(item) {
+    if (!has(item)) state.inventory.push(item);
+  }
+
+  function walkTo(x) {
+    mira.target = Math.max(24, Math.min(FIELD.width - 24, x));
+    mira.walking = true;
+    return EVENT_WALK;
+  }
+
+  /** The item the click should spend, if any: the selected one, else the obvious one for the clock. */
+  function itemFor(spotId) {
+    if (state.selected !== null) return state.selected;
+    if (spotId === 'clock') {
+      // Holding the key before the oil is the classic mistake: spend the key so
+      // the clock answers with its refusal, and the key stays in her hand.
+      if (!flags.oiled) return has('oil') ? 'oil' : has('key') ? 'key' : null;
+      if (has('key')) return 'key';
     }
     return null;
   }
 
-  hotspotById(id) {
-    return HOTSPOTS.find((h) => h.id === id) ?? null;
-  }
-
-  hasItem(item) {
-    return this.state.inventory.includes(item);
-  }
-
-  /** Queue a walk to a hotspot; `then` runs on arrival. Cancels any walk. */
-  walkTo(hotspot, then) {
-    this.state.walkTarget = { x: hotspot.walkX, then };
-    this.state.mira.walking = true;
-  }
-
-  /** One fixed step of simulation (dt in seconds). */
-  step(dt) {
-    const s = this.state;
-    if (s.screen !== SCREEN_PLAY) return;
-    s.timeMs += dt * 1000;
-    const target = s.walkTarget;
-    if (!target) {
-      s.mira.walking = false;
-      return;
-    }
-    const dx = target.x - s.mira.x;
-    const stepPx = WALK_SPEED * dt;
-    if (Math.abs(dx) <= stepPx) {
-      s.mira.x = target.x;
-      s.mira.walking = false;
-      s.walkTarget = null;
-      if (target.then) this.act(target.then);
-    } else {
-      s.mira.x += Math.sign(dx) * stepPx;
-      s.mira.facing = Math.sign(dx);
-      s.mira.walking = true;
-      s.mira.bob += dt * 14;
-    }
-  }
-
-  /** Run one action now (the walk already finished). Returns the dialogue set. */
-  act(action) {
-    const s = this.state;
-    s.steps += 1;
-    const f = s.flags;
-    switch (action.kind) {
-      case 'talk-fox': {
-        f.talkedFox += 1;
-        if (f.won) s.dialogue = LINES.foxAfterKey;
-        else if (f.clockOiled) s.dialogue = LINES.foxAfterOil;
-        else if (f.talkedFox === 1) s.dialogue = LINES.foxFirst;
-        else s.dialogue = LINES.foxRepeat;
-        return s.dialogue;
+  function applyHotspot(spotId, item) {
+    let events = 0;
+    state.steps += 1;
+    if (spotId === 'fox') {
+      if (item === 'oil') events |= say(LINES.oilOnFox);
+      else if (item === 'key') events |= say(LINES.keyOnFox);
+      else {
+        const line = foxLineFor(flags);
+        flags.metFox = true;
+        events |= say(line);
       }
-      case 'take-oil': {
-        if (this.hasItem(ITEM_OIL)) s.dialogue = LINES.alreadyHaveOil;
+      return events;
+    }
+    if (spotId === 'oilcan') {
+      if (item !== null) {
+        events |= say(LINES.wrongUse);
+        return events;
+      }
+      if (flags.oilTaken) {
+        events |= say(LINES.oilEmpty);
+        return events;
+      }
+      flags.oilTaken = true;
+      take('oil');
+      events |= EVENT_TAKE | say(LINES.takeOil);
+      return events;
+    }
+    if (spotId === 'key') {
+      if (item !== null) {
+        events |= say(LINES.wrongUse);
+        return events;
+      }
+      if (flags.keyTaken) {
+        events |= say(LINES.keyGone);
+        return events;
+      }
+      flags.keyTaken = true;
+      take('key');
+      events |= EVENT_TAKE | say(LINES.takeKey);
+      return events;
+    }
+    if (spotId === 'clock') {
+      if (item === 'oil') {
+        if (flags.oiled) events |= say(LINES.clockOiled);
         else {
-          s.inventory.push(ITEM_OIL);
-          s.dialogue = LINES.takeOil;
+          flags.oiled = true;
+          events |= EVENT_OIL | say(LINES.oilClock);
         }
-        return s.dialogue;
+        return events;
       }
-      case 'take-key': {
-        if (this.hasItem(ITEM_KEY)) s.dialogue = LINES.alreadyHaveKey;
-        else {
-          s.inventory.push(ITEM_KEY);
-          s.dialogue = LINES.takeKey;
+      if (item === 'key') {
+        if (!flags.oiled) {
+          events |= say(LINES.keyTooSoon);
+          return events;
         }
-        return s.dialogue;
-      }
-      case 'use-clock': {
-        // Whatever the outcome, the attempt spends the selected item's turn:
-        // a refused use must not hijack the next click.
-        const used = s.selected;
-        s.selected = null;
-        if (f.won) {
-          s.dialogue = LINES.foxAfterKey;
-        } else if (used === ITEM_OIL && !f.clockOiled) {
-          f.clockOiled = true;
-          s.dialogue = LINES.oilClock;
-        } else if (used === ITEM_KEY && f.clockOiled && !f.clockWound) {
-          f.clockWound = true;
-          f.won = true;
-          s.winAtMs = s.timeMs;
-          s.dialogue = LINES.windClock;
-        } else if (used === ITEM_KEY && !f.clockOiled) {
-          s.dialogue = LINES.keyBeforeOil;
-        } else if (used === ITEM_OIL && f.clockOiled) {
-          s.dialogue = LINES.examineClockOiled;
-        } else if (f.clockOiled) {
-          s.dialogue = LINES.examineClockOiled;
-        } else {
-          s.dialogue = LINES.examineClockStopped;
+        if (flags.wound) {
+          events |= say(LINES.clockWound);
+          return events;
         }
-        return s.dialogue;
+        flags.wound = true;
+        state.won = true;
+        events |= EVENT_WIND | EVENT_WIN | say(LINES.windClock);
+        return events;
       }
-      case 'pet-cat': {
-        f.catPetted += 1;
-        s.dialogue = f.catPetted === 1 ? LINES.catPet : LINES.catPetAgain;
-        return s.dialogue;
-      }
-      case 'look-window': {
-        s.dialogue = f.won ? LINES.windowAfterWin : LINES.windowLook;
-        return s.dialogue;
-      }
-      case 'music-box': {
-        f.musicPlayed = true;
-        s.dialogue = f.won ? LINES.musicBoxAfterWin : LINES.musicBox;
-        return s.dialogue;
-      }
-      case 'lantern': {
-        s.dialogue = f.won ? LINES.lanternLit : LINES.lanternUnlit;
-        return s.dialogue;
-      }
-      default:
-        return s.dialogue;
+      if (flags.wound) events |= say(LINES.clockWound);
+      else if (flags.oiled) events |= say(LINES.clockOiled);
+      else events |= say(LINES.clockIdle);
+      return events;
     }
+    if (spotId === 'cat') {
+      if (item === 'oil') {
+        events |= say(LINES.oilOnCat);
+        return events;
+      }
+      if (item === 'key') {
+        events |= say(LINES.keyOnCat);
+        return events;
+      }
+      flags.petted += 1;
+      events |= EVENT_PET | say(flags.petted === 1 ? LINES.petCatFirst : LINES.petCatAgain);
+      return events;
+    }
+    if (spotId === 'window') {
+      flags.windowSeen = true;
+      events |= say(item === null ? LINES.window : LINES.wrongUse);
+      return events;
+    }
+    if (spotId === 'musicbox') {
+      flags.musicHeard = true;
+      events |= EVENT_TUNE | say(item === null ? LINES.musicbox : LINES.wrongUse);
+      return events;
+    }
+    if (spotId === 'lantern') {
+      flags.lampSeen = true;
+      events |= say(item === null ? LINES.lantern : LINES.wrongUse);
+      return events;
+    }
+    return events;
   }
 
-  /** What a click on a hotspot means right now: walk there, then act. */
-  clickHotspot(hotspot) {
-    const s = this.state;
-    if (s.screen !== SCREEN_PLAY) return null;
-    // An item selected and aimed at the clock: use it there.
-    if (hotspot.id === 'clock' && s.selected) {
-      this.walkTo(hotspot, { kind: 'use-clock', hotspot });
-      return 'use-clock';
+  /**
+   * Click a hotspot: Mira walks to it first, then uses it on arrival — walking
+   * and using answer at once. Clicking it again while she walks re-aims her.
+   */
+  function clickHotspot(spotId) {
+    if (state.won || state.late) return 0;
+    const spot = HOTSPOTS.find((entry) => entry.id === spotId);
+    if (spot === undefined) return 0;
+    const item = itemFor(spotId);
+    if (Math.abs(mira.x - spot.stand) <= REACH && !mira.walking) return applyHotspot(spotId, item);
+    state.pending = { id: spotId, item };
+    return walkTo(spot.stand);
+  }
+
+  /** Click the floor: walk there, and drop whatever she was about to do. */
+  function clickFloor(x) {
+    if (state.won || state.late) return 0;
+    state.pending = null;
+    return walkTo(x);
+  }
+
+  /** Tap an inventory slot: pick the object up, or put it back down. */
+  function selectItem(item) {
+    if (state.won || state.late) return 0;
+    state.selected = state.selected === item ? null : item;
+    return EVENT_SAY;
+  }
+
+  /**
+   * One fixed step. The timer only runs while the caller says the game is in
+   * play; walking always runs, so a staged screenshot never moves Mira.
+   */
+  function tick(dt, playing) {
+    let events = 0;
+    state.elapsed += dt;
+    if (state.dialogue !== null) {
+      state.dialogueAge += dt;
+      if (state.dialogueAge >= LINE_SECONDS) {
+        state.dialogue = null;
+        state.dialogueAge = 0;
+      }
     }
-    // An item selected and aimed anywhere else: the wrong place, said kindly.
-    if (s.selected) {
-      s.dialogue = s.selected === ITEM_OIL ? LINES.useOilElsewhere : LINES.useKeyElsewhere;
-      s.selected = null;
-      return 'wrong-place';
+    if (playing && !state.won && !state.late) {
+      // A fixed step is 1/60 s, which no binary float holds exactly: treat the
+      // last microsecond as midnight, or the clock would never strike.
+      state.timeLeft -= dt;
+      if (state.timeLeft <= 0.000001) {
+        state.timeLeft = 0;
+        state.late = true;
+        events |= EVENT_LATE;
+      }
     }
-    const actionFor = {
-      fox: 'talk-fox',
-      oilcan: 'take-oil',
-      key: 'take-key',
-      clock: 'use-clock',
-      cat: 'pet-cat',
-      window: 'look-window',
-      musicbox: 'music-box',
-      lantern: 'lantern',
+    if (mira.walking) {
+      const distance = mira.target - mira.x;
+      const stride = WALK_SPEED * dt;
+      mira.facing = distance < 0 ? -1 : 1;
+      if (Math.abs(distance) <= stride) {
+        mira.x = mira.target;
+        mira.walking = false;
+        mira.bob = 0;
+        if (state.pending !== null) {
+          const job = state.pending;
+          state.pending = null;
+          events |= applyHotspot(job.id, job.item);
+        }
+      } else {
+        mira.x += Math.sign(distance) * stride;
+        mira.bob += dt * 10;
+      }
+    }
+    return events;
+  }
+
+  /** A plain-object view of the state, for the playtest harness and the debugger. */
+  function snapshot() {
+    return {
+      x: Math.round(mira.x),
+      walking: mira.walking,
+      inventory: [...state.inventory],
+      selected: state.selected,
+      flags: { ...flags },
+      timeLeft: Math.round(state.timeLeft),
+      won: state.won,
+      late: state.late,
+      steps: state.steps,
+      dialogue: state.dialogue === null ? null : `${state.dialogue.speaker}: ${state.dialogue.text}`,
+      objective: objectiveFor(flags),
+      pending: state.pending === null ? null : state.pending.id,
     };
-    const kind = actionFor[hotspot.id];
-    if (!kind) return null;
-    // Already-taken items answer without the walk.
-    if (kind === 'take-oil' && this.hasItem(ITEM_OIL)) return this.act({ kind });
-    if (kind === 'take-key' && this.hasItem(ITEM_KEY)) return this.act({ kind });
-    this.walkTo(hotspot, { kind, hotspot });
-    return kind;
   }
 
-  /** Click an inventory slot: select it, or deselect if it was selected. */
-  clickInventory(item) {
-    const s = this.state;
-    if (!this.hasItem(item)) return null;
-    s.selected = s.selected === item ? null : item;
-    return s.selected;
-  }
-
-  /** Advance past the win dialogue into the ending screen. */
-  maybeFinish() {
-    const s = this.state;
-    if (s.flags.won && s.screen === SCREEN_PLAY) {
-      s.screen = SCREEN_END;
-      s.dialogue = LINES.win;
-      return true;
-    }
-    return false;
-  }
-
-  restart() {
-    const seed = this.state.seed;
-    this.reset(seed);
-    this.start();
-  }
+  reset();
+  return { state, reset, hotspotAt, clickHotspot, clickFloor, selectItem, tick, snapshot };
 }
